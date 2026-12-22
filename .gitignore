@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+
+# Environment
+.env
+
+# Logs
+logs/
+
+# Local experiment data
+data/
+
+# Testing
+.pytest_cache/
+.coverage
+
+# macOS
+.DS_Store
