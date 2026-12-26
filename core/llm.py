@@ -1,12 +1,13 @@
 """
-    封装兼容 OpenAI 协议的模型调用，保留完整响应消息。
+    封装兼容 OpenAI 协议的模型调用，保留消息与 Token 用量。
 """
 
 import os
 
 from dotenv import load_dotenv
 from openai import OpenAI
-from openai.types.chat import ChatCompletionMessage
+
+from core.result import LLMResult
 
 
 load_dotenv()
@@ -25,7 +26,7 @@ model = os.environ["LLM_MODEL"]
 def chat(
     messages: list[dict],
     tools: list[dict] | None = None
-) -> ChatCompletionMessage:
+) -> LLMResult:
 
     response = client.chat.completions.create(
         model=model,
@@ -38,5 +39,5 @@ def chat(
         }
     )
     
-    return response.choices[0].message
+    return LLMResult.from_response(response)
 
