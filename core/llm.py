@@ -16,8 +16,8 @@ load_dotenv()
 client = OpenAI(
     api_key=os.environ["LLM_API_KEY"],
     base_url=os.environ["LLM_BASE_URL"],
-    timeout=30.0,
-    max_retries=1,
+    timeout=20.0,
+    max_retries=0,
 )
 
 model = os.environ["LLM_MODEL"]

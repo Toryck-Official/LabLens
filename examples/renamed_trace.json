@@ -1,0 +1,8 @@
+{
+  "messages": [
+    {"speaker": "user", "text": "查询测试订单"},
+    {"speaker": "assistant", "actions": [{"ref": "first", "tool_name": "query", "params": {}}]},
+    {"speaker": "tool", "ref_id": "first", "failed": false, "text": "已发货"},
+    {"speaker": "assistant", "text": "测试订单已发货。"}
+  ]
+}

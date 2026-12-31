@@ -3,6 +3,7 @@ import json
 import sys
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
@@ -17,6 +18,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from core import session
 from core.llm import model, client
 from tools.analysis import DATA_DIR, summarize_experiment
+from tools.datasets import inspect_schema
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -51,6 +53,7 @@ class Prompt(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
     message: str = Field(min_length=1, max_length=32000)
     file: str | None = None
+    allow_records: bool = Field(False, strict=True)
 
 
 @dataclass
@@ -66,6 +69,8 @@ class Run:
 
 
 active: dict[str, Run] = {}
+WORKER_IDLE_SECONDS = 35
+RUN_SECONDS = 180
 
 
 def require_session(sid: str):
@@ -87,7 +92,10 @@ def preview(file: str):
     if file not in files():
         raise HTTPException(404, "找不到实验文件")
     try:
-        return summarize_experiment(file)
+        schema = inspect_schema(file)
+        if schema["supports_summary"]:
+            return summarize_experiment(file)
+        return schema
     except ValueError as exc:
         raise HTTPException(422, "实验文件为空，或记录格式不符合要求") from exc
 
@@ -148,6 +156,24 @@ async def reserve(sid: str, body: Prompt):
                     await run.process.communicate()
 
 
+def record_failure(trace, exit_code):
+    # 只留诊断元数据，失败轮次不进入下一次模型请求。
+    steps = []
+    for item in trace:
+        step = {key: item[key] for key in (
+            "event", "step", "name", "success", "error_type", "final_only", "count", "run_tokens"
+        ) if key in item}
+        if item.get("success") is False:
+            step["error_type"] = item.get("result", {}).get("error_type")
+        steps.append(step)
+    entry = dict(time=datetime.now(timezone.utc).isoformat(), exit_code=exit_code, steps=steps)
+    with suppress(OSError):
+        folder = ROOT / "logs"
+        folder.mkdir(exist_ok=True)
+        with (folder / "failed_runs.jsonl").open("a", encoding="utf-8") as out:
+            print(json.dumps(entry), file=out)
+
+
 async def events(sid: str, body: Prompt, run: Run):
     trace = []
     turn = None
@@ -163,7 +189,25 @@ async def events(sid: str, body: Prompt, run: Run):
         process.stdin.write(json.dumps({"sid": sid, **body.model_dump()}).encode())
         process.stdin.close()
     yield JSONServerSentEvent(data={"event": "started"})
-    async for line in process.stdout:
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + RUN_SECONDS
+    while True:
+        try:
+            line = await asyncio.wait_for(
+                process.stdout.readline(), min(WORKER_IDLE_SECONDS, deadline - loop.time()))
+        except TimeoutError:
+            if process.returncode is None:
+                with suppress(ProcessLookupError):
+                    process.kill()
+            await process.communicate()
+            if not run.stopped:
+                error = dict(event="llm_error", step=trace[-1]["step"] if trace else 1,
+                             error_type="RunTimeout" if loop.time() >= deadline else "WorkerIdleTimeout")
+                trace.append(error)
+                yield JSONServerSentEvent(data=error)
+            break
+        if not line:
+            break
         if run.stopped:
             continue
         item = json.loads(line)
@@ -178,6 +222,7 @@ async def events(sid: str, body: Prompt, run: Run):
     if run.stopped:
         result = {"event": "stopped"}
     elif code or turn is None:
+        record_failure(trace, code)
         result = {"event": "failed"}
     else:
         turn_id = session.save_turn(sid, turn, events=trace, model=model)

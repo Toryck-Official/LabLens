@@ -31,7 +31,9 @@ def initialize():
 def sessions() -> list[dict]:
     with closing(_connect()) as db:
         return [dict(row) for row in db.execute(
-            "SELECT * FROM sessions ORDER BY updated DESC, rowid DESC")]
+            """SELECT s.* FROM sessions s
+               WHERE EXISTS (SELECT 1 FROM turns t WHERE t.session_id=s.id)
+               ORDER BY s.updated DESC, s.rowid DESC""")]
 
 
 def exists(sid: str) -> bool:

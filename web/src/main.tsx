@@ -34,7 +34,12 @@ function Overlay({title, close, children, side = ''}: {
 
 function failure(turn: Turn) {
   const last = turn.events.at(-1)
+  if (last?.event === 'step_limit') return '已达到模型调用上限，未能生成最终答复。请查看执行详情。'
   if (last?.event === 'blocked') return '工具重复调用达到上限，本轮已终止。'
+  if (last?.error_type === 'APIConnectionError') return '连接模型服务失败，请检查网络、代理和模型服务地址。'
+  if (last?.error_type === 'APITimeoutError') return '模型服务响应超时，请检查网络或代理后重试。'
+  if (last?.error_type === 'WorkerIdleTimeout') return '服务连续 35 秒没有新进展，已停止本轮。'
+  if (last?.error_type === 'RunTimeout') return '本轮已达到 3 分钟上限，已停止。'
   if (last?.error_type === 'AuthenticationError') return '模型鉴权失败，请检查服务端密钥。'
   if (last?.error_type === 'RateLimitError') return '模型请求过于频繁，请稍后重试。'
   if (last?.event === 'llm_error') return '模型调用失败，请检查网络和模型配置。'
@@ -52,11 +57,14 @@ function App() {
   const [panel, setPanel] = useState<Panel>()
   const [query, setQuery] = useState('')
   const [draft, setDraft] = useState('')
+  const [allowRecords, setAllowRecords] = useState(false)
   const [file, setFile] = useState<string | null>(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [running, setRunning] = useState(false)
   const [stopping, setStopping] = useState(false)
+  const pendingId = useRef<string | null>(null)
+  const controller = useRef<AbortController | null>(null)
   const input = useRef<HTMLTextAreaElement>(null)
   const scroll = useRef<HTMLDivElement>(null)
   const sticky = useRef(true)
@@ -166,25 +174,36 @@ function App() {
     try {
       if (!session) {
         session = await api<Session>('sessions', 'POST', {title:Array.from(message).slice(0,36).join('')})
-        setCurrent(session)
-        localStorage.setItem('session', session.id)
+
       }
       const id = session.id
-      setSpace({...space, sessions:[session, ...space.sessions.filter(s => s.id !== id)]})
-      for await (const item of run(id, message, file)) {
+      pendingId.current = id
+      controller.current = new AbortController()
+      for await (const item of run(id, message, file, !!file && allowRecords, controller.current.signal)) {
         switch (item.event) {
           case 'started': setRunning(true); break
+          case 'llm_started': update({answer:'', events:[...turn.events, item]}); break
           case 'delta': if (item.text) update({answer:turn.answer + item.text}); break
-          case 'result': update({id:item.id, answer:item.answer, state:undefined}); break
+          case 'result':
+            setCurrent(session)
+            localStorage.setItem('session', id)
+            setSpace({...space, sessions:[session, ...space.sessions.filter(s => s.id !== id)]})
+            update({id:item.id, answer:item.answer, state:undefined})
+            break
           case 'stopped': update({state:'stopped'}); break
           case 'failed': update({state:'failed',error:failure(turn)}); break
           default: update({events:[...turn.events, item]})
         }
       }
     } catch (e) {
-      update({state:'failed', error:(e as Error).message})
+      if (controller.current?.signal.aborted) update({state:'stopped'})
+      else update({state:'failed', error:(e as Error).message})
     } finally {
-      if (turn.state) { setDraft(message); setFile(file) }
+      pendingId.current = null
+      controller.current = null
+      if (turn.state) {
+        if (!input.current?.value) { setDraft(message); setFile(file) }
+      }
       setRunning(false)
       setBusy(false)
       setStopping(false)
@@ -193,10 +212,12 @@ function App() {
   }
 
   async function stop() {
-    if (!current || !running) return
+    if (!pendingId.current || !running) return
+    const pending = controller.current
     setStopping(true)
-    try { await api(path(current.id) + '/stop', 'POST') }
-    catch (e) { report(e as Error); setStopping(false) }
+    try { await api(path(pendingId.current) + '/stop', 'POST') }
+    catch (e) { if (pending === controller.current) report(e as Error) }
+    finally { pending?.abort() }
   }
   async function experiments() {
     try {
@@ -277,7 +298,7 @@ function App() {
           <div className="composer">
             {file && <button className="attachment" title="移除实验文件" onClick={() => setFile(null)}>
               <FileChartColumn/><span className="truncate">{file}</span><X/></button>}
-            <textarea rows={1} maxLength={32000} aria-label="输入消息" ref={input} value={draft} readOnly={busy}
+            <textarea rows={1} maxLength={32000} aria-label="输入消息" ref={input} value={draft} readOnly={busy && !running}
               onChange={e => setDraft(e.target.value)} placeholder={file ? '想了解这组实验的哪些指标？' : '输入问题，或选择实验文件进行分析…'}
               onKeyDown={e => {
                 if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
@@ -304,9 +325,10 @@ function App() {
     </main>
     {panel && (small ? <Overlay title="执行详情" side="right" close={() => setPanel(undefined)}>{inspector}</Overlay> : inspector)}
     {modal?.kind === 'files' && <Overlay title={modal.file ? '本地预览' : '实验文件'} close={() => setModal(undefined)}>
-      {modal.file ? <Preview file={modal.file} provider={space!.provider} select={() => {
+      {modal.file ? <Preview file={modal.file} provider={space!.provider} select={allow => {
+        setAllowRecords(allow)
         setFile(modal.file!)
-        if (!draft.trim()) setDraft('请汇总实验结果，分析成功率、Token 用量和耗时。')
+        if (!draft.trim()) setDraft('请概括数据结构和主要统计结果，指出需要注意的缺失值。')
         setModal(undefined)
         if (small) setSidebar(false)
         focus()

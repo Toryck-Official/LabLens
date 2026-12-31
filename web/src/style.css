@@ -136,6 +136,10 @@ th, td {border-bottom:1px solid var(--line); padding:8px 13px; min-width:80px}
 .stepTitle small {margin-left:auto; white-space:nowrap; font-weight:400; font-variant-numeric:tabular-nums}
 .stepTitle svg {color:var(--teal)}
 .step .info, summary {margin:6px 0 0 25px}
+.modelDetails {display:grid; grid-template-columns:auto minmax(0,1fr); gap:4px 12px; margin:9px 0 0 25px; font-size:13px; font-variant-numeric:tabular-nums}
+.modelDetails dt {color:var(--muted)}
+.modelDetails dd {text-align:right}
+.modelDetails code {display:block; color:var(--teal); font-size:12px; overflow-wrap:anywhere}
 summary {font-size:13px; color:var(--teal)}
 details pre {white-space:pre-wrap; overflow-wrap:anywhere; margin-top:9px; font-size:12px}
 .shade {position:fixed; inset:0; background:#10171352; z-index:10}

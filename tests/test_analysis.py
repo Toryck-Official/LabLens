@@ -15,7 +15,9 @@ class TestAnalysis(unittest.TestCase):
                 self.assertEqual(messages[-1]["tool_call_id"], "call_summary")
                 self.assertEqual(messages[-1]["role"], "tool")
             return mock_chat(messages, tools)
-        result = json.loads(build_agent(chat).run("汇总 experiment_b2.jsonl"))
+        examples = Path(__file__).resolve().parents[1] / "examples"
+        with patch("tools.analysis.DATA_DIR", examples):
+            result = json.loads(build_agent(chat).run("汇总 experiment_b2.jsonl"))
         self.assertEqual(result, {"success": True, "data": dict(
             total_tasks=5, successful_tasks=3, success_rate=.6,
             total_tokens=10000, avg_tokens=2000., avg_latency=5.)})

@@ -7,8 +7,9 @@ from time import perf_counter
 from collections.abc import Callable
 from pydantic import ValidationError
 
+from core.context import ContextManager
 from core.session import load_history, save_turn
-from core.registry import ToolRegistry
+from core.registry import ToolRegistry, ToolInputError
 from core.result import LLMResult
 
 logger = logging.getLogger(__name__)
@@ -21,7 +22,11 @@ class Agent:
         registry: ToolRegistry,
         system_prompt: str,
         name: str = "Agent",
-        max_steps: int = 5
+        max_steps: int = 5,
+        *,
+        reserve_final: bool = False,
+        max_history_turns: int = 5,
+        mask_threshold: int | None = 200,
     ) -> None:
         if max_steps < 1:
             raise ValueError(f"迭代次数小于 1")
@@ -32,6 +37,8 @@ class Agent:
         self.system_prompt = system_prompt
         self.name = name
         self.max_steps = max_steps
+        self.reserve_final = reserve_final
+        self.context = ContextManager(max_history_turns, mask_threshold=mask_threshold)
 
     def execute_tool(
         self,
@@ -58,6 +65,8 @@ class Agent:
                 "error_type": "tool_not_found",
                 "message": "请从已提供的工具列表中选择工具"
             }
+        except ToolInputError as e:
+            return {"success": False, "error_type": "invalid_query", "message": str(e)}
         except ValueError as e:
             return{
                 "success": False,
@@ -87,7 +96,9 @@ class Agent:
         detailed: bool = False,
     ) -> list[dict]:
         # 将执行和保存分开，允许服务端在确认运行结束后提交完整轮次。
-        messages = [{"role": "system", "content": self.system_prompt}, *history]
+        # 每次用户提问只裁一次。后续工具调用仍能看到本轮全部消息。
+        recent, context_stats = self.context.build_with_stats(history)
+        messages = [{"role": "system", "content": self.system_prompt}, *recent]
         turn_start = len(messages)
 
         messages.append({
@@ -102,11 +113,21 @@ class Agent:
 
         for step in range(self.max_steps):
 
+            # 最后一轮只基于已有证据答复。临时指令不写入对话历史。
+            final_only = self.reserve_final and step == self.max_steps - 1
+            schemas = [] if final_only else self.registry.get_tool_schemas()
+            request = messages
+            if final_only:
+                prompt = self.system_prompt + (
+                    "\n本轮查询预算已用完。请仅依据已成功获得的结果直接回答，"
+                    "逐项指出尚未查到的内容，禁止猜测、继续请求工具或声称未完成的查询已成功。"
+                )
+                request = [{"role": "system", "content": prompt}, *messages[1:]]
             if detailed and emit is not None:
-                emit({"event": "llm_started", "step": step + 1})
+                emit({"event": "llm_started", "step": step + 1, "final_only": final_only})
             start = perf_counter()
             try:
-                result = self.llm(messages, self.registry.get_tool_schemas())
+                result = self.llm(request, schemas)
                 msg = result.message
             except Exception as e:
                 # LLM 调用失败
@@ -130,6 +151,11 @@ class Agent:
                 emit({
                     "event": "llm",
                     "step": step + 1,
+                    "prompt_tokens": result.prompt_tokens,
+                    "completion_tokens": result.completion_tokens,
+                    "message_count": len(request),
+                    **context_stats,
+                    "available_tools": [] if final_only else self.registry.list_tools(),
                     "duration_ms": duration_ms,
                     "count": len(msg.tool_calls or []),
                     "step_tokens": step_tokens,
@@ -140,6 +166,9 @@ class Agent:
             if not msg.tool_calls:
                 logger.info("最终回复:%s",msg.content or "")
                 return messages[turn_start:]
+
+            if final_only:
+                break
 
             for tool_call in msg.tool_calls:
                 name = tool_call.function.name
@@ -194,4 +223,6 @@ class Agent:
                     "content": json.dumps(tool_result, ensure_ascii=False)
                 })
 
+        if emit is not None:
+            emit({"event": "step_limit", "step": self.max_steps})
         raise RuntimeError("Agent 已达到最大执行步数")

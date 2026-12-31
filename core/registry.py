@@ -8,6 +8,10 @@ from typing import Any
 from pydantic import BaseModel
 
 
+class ToolInputError(ValueError):
+    """可安全回传给模型的工具参数错误。"""
+
+
 @dataclass
 class Tool:
     name: str

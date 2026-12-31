@@ -60,6 +60,10 @@ class Accounting(unittest.TestCase):
         rows = [e for e in self.events if e["event"] == "llm"]
         self.assertEqual([(e["step_tokens"], e["run_tokens"]) for e in rows],
                          [(120, 120), (80, 200), (35, 35)])
+        self.assertEqual([(e["prompt_tokens"], e["completion_tokens"]) for e in rows],
+                         [(115, 5), (75, 5), (30, 5)])
+        self.assertEqual([e["message_count"] for e in rows], [2, 4, 2])
+        self.assertEqual([e["available_tools"] for e in rows], [["ping"], ["ping"], ["ping"]])
         history = self.llm.call_args_list[1].args[0]
         self.assertEqual(history[2]["tool_calls"][0]["id"], history[3]["tool_call_id"])
         self.assertNotIn("total_tokens", history[2])
@@ -71,6 +75,18 @@ class Accounting(unittest.TestCase):
         rows = [e for e in self.events if e["event"] == "llm"]
         self.assertEqual([(e["step_tokens"], e["run_tokens"]) for e in rows],
                          [(None, None), (80, None)])
+        self.assertIsNone(rows[0]["prompt_tokens"])
+        self.assertIsNone(rows[0]["completion_tokens"])
+
+    def test_no_tools_with_history(self):
+        self.agent.registry.unregister("ping")
+        self.llm.return_value = response(5)
+        history = [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "hello"}]
+        self.agent.run_turn("test", history, emit=self.events.append, detailed=True)
+        row = next(e for e in self.events if e["event"] == "llm")
+        self.assertEqual(row["message_count"], 4)
+        self.assertEqual(row["available_tools"], [])
+        self.assertEqual(row["prompt_tokens"], 0)
 
     def test_timeout(self):
         error = TimeoutError("timeout")
